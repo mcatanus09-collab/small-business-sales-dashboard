@@ -1,21 +1,17 @@
 # ================================================================
 # SMALL BUSINESS SALES PATTERN ANALYSIS & DEMAND FORECASTING
-# Interactive Decision Support Dashboard | San Teodoro, Agusan del Sur
-# ================================================================
-# Run in Google Colab or locally.
-# Upload the Google Forms survey CSV in the dashboard.
-# Enter verified handwritten ledger figures in the editable table.
-# Blank/unreadable values are deliberately left blank, never invented.
+# Streamlit Dashboard | San Teodoro, Agusan del Sur
 # ================================================================
 
 import warnings
 warnings.filterwarnings("ignore")
 
+import io
 import pandas as pd
 import numpy as np
 import plotly.express as px
 import plotly.graph_objects as go
-import gradio as gr
+import streamlit as st
 
 from sklearn.linear_model import LinearRegression
 from sklearn.tree import DecisionTreeRegressor
@@ -30,7 +26,7 @@ PROJECT_LOCATION = "San Teodoro, Agusan del Sur"
 
 # ----------------------- LEDGER TEMPLATE ---------------------------
 # August is a monthly summary row. September-November are daily rows.
-# Enter values only after checking the original handwritten records.
+# Enter only values verified from the original handwritten records.
 ledger_rows = [{
     "Date": "2026-08-01",
     "Record Type": "Monthly Summary",
@@ -62,6 +58,7 @@ def empty_chart(title, message="No data available yet"):
     )
     return fig
 
+
 def find_col(df, phrase):
     phrase = phrase.lower().strip()
     for col in df.columns:
@@ -69,59 +66,77 @@ def find_col(df, phrase):
             return col
     return None
 
+
 def read_survey(file_path):
+    """Read a Streamlit-uploaded Google Forms CSV safely."""
     if file_path is None:
         return pd.DataFrame()
-    if isinstance(file_path, str):
-        return pd.read_csv(file_path)
-    # Handles Gradio versions that return an uploaded file object.
-    return pd.read_csv(file_path.name)
+
+    try:
+        file_path.seek(0)
+        df = pd.read_csv(io.BytesIO(file_path.getvalue()))
+        df.columns = [
+            str(col).replace("\u200e", "").strip()
+            for col in df.columns
+        ]
+        return df
+    except Exception as e:
+        st.error(f"Unable to read survey CSV: {e}")
+        return pd.DataFrame()
+
 
 def clean_ledger(data):
     df = pd.DataFrame(data).copy()
     needed = ["Date", "Record Type", "Sales", "Total", "Extra"]
+
     for col in needed:
         if col not in df.columns:
             df[col] = np.nan
+
     df["Date"] = pd.to_datetime(df["Date"], errors="coerce")
+
     for col in ["Sales", "Total", "Extra"]:
         df[col] = pd.to_numeric(
             df[col].astype(str).str.replace(",", "", regex=False),
             errors="coerce"
         )
+
     df["Record Type"] = (
         df["Record Type"].fillna("Daily").astype(str).str.strip()
     )
     return df.dropna(subset=["Date"])
 
+
 def survey_outputs(file_path):
     if file_path is None:
         return (
-            "### Upload the Google Forms CSV to view survey findings.",
+            "Upload the Google Forms CSV to view survey findings.",
             empty_chart("Business Type Distribution"),
             empty_chart("Best-Selling Products (Survey Mentions)"),
             empty_chart("Inventory Monitoring Methods"),
             empty_chart("Dashboard Usefulness")
         )
 
-    try:
-        df = read_survey(file_path)
-        df.columns = [str(c).replace("\u200e", "").strip() for c in df.columns]
-    except Exception as e:
-        msg = f"**Could not read CSV:** `{e}`"
-        return msg, *(empty_chart(t) for t in [
-            "Business Type Distribution", "Best-Selling Products",
-            "Inventory Monitoring Methods", "Dashboard Usefulness"
-        ])
+    df = read_survey(file_path)
+
+    if df.empty:
+        return (
+            "The survey CSV could not be read or contains no records.",
+            empty_chart("Business Type Distribution"),
+            empty_chart("Best-Selling Products"),
+            empty_chart("Inventory Monitoring Methods"),
+            empty_chart("Dashboard Usefulness")
+        )
 
     n = len(df)
 
     # Business types
     c = find_col(df, "Type of Business")
     if c:
-        counts = df[c].fillna("Not specified").value_counts().rename_axis(
-            "Business Type"
-        ).reset_index(name="Respondents")
+        counts = (
+            df[c].fillna("Not specified").value_counts()
+            .rename_axis("Business Type").reset_index(name="Respondents")
+        )
         f_business = px.pie(
             counts, names="Business Type", values="Respondents",
             hole=0.4, title="Business Type Distribution"
@@ -129,7 +144,7 @@ def survey_outputs(file_path):
     else:
         f_business = empty_chart("Business Type Distribution")
 
-    # Top products - responses may be comma/semicolon separated
+    # Best-selling products
     c = find_col(df, "top five best-selling products")
     items = []
     if c:
@@ -138,10 +153,12 @@ def survey_outputs(file_path):
                 item = item.strip()
                 if item:
                     items.append(item)
+
     if items:
-        counts = pd.Series(items).value_counts().head(15).rename_axis(
-            "Product"
-        ).reset_index(name="Mentions")
+        counts = (
+            pd.Series(items).value_counts().head(15)
+            .rename_axis("Product").reset_index(name="Mentions")
+        )
         f_products = px.bar(
             counts, x="Mentions", y="Product", orientation="h",
             title="Best-Selling Products (Survey Mentions)"
@@ -153,9 +170,10 @@ def survey_outputs(file_path):
     # Inventory monitoring
     c = find_col(df, "How do you monitor your inventory")
     if c:
-        counts = df[c].fillna("Not answered").value_counts().rename_axis(
-            "Method"
-        ).reset_index(name="Respondents")
+        counts = (
+            df[c].fillna("Not answered").value_counts()
+            .rename_axis("Method").reset_index(name="Respondents")
+        )
         f_inventory = px.bar(
             counts, x="Method", y="Respondents",
             title="Inventory Monitoring Methods"
@@ -163,7 +181,7 @@ def survey_outputs(file_path):
     else:
         f_inventory = empty_chart("Inventory Monitoring Methods")
 
-    # Perception of dashboard features
+    # Dashboard feature perceptions
     records = []
     for phrase, label in [
         ("dashboard showing sales trends", "Sales Trends"),
@@ -173,8 +191,11 @@ def survey_outputs(file_path):
         if c:
             for response, count in df[c].fillna("Not answered").value_counts().items():
                 records.append({
-                    "Feature": label, "Response": str(response), "Count": int(count)
+                    "Feature": label,
+                    "Response": str(response),
+                    "Count": int(count)
                 })
+
     if records:
         f_usefulness = px.bar(
             pd.DataFrame(records), x="Feature", y="Count",
@@ -206,24 +227,28 @@ def survey_outputs(file_path):
 **Difficulty determining restocking needs**
 {frequency("How difficult is it to determine")}
 
-**Survey interpretation:** These responses describe the participating
+**Survey interpretation:** These responses describe participating
 businesses' reported practices and opinions. They are survey findings,
 not transaction-level sales records.
 """
     return report, f_business, f_products, f_inventory, f_usefulness
 
+
 def sales_outputs(ledger):
     df = clean_ledger(ledger)
+
     daily = df[
         (df["Record Type"].str.lower() == "daily") & df["Sales"].notna()
     ].copy()
+
     monthly_summary = df[
-        (df["Record Type"].str.lower() == "monthly summary") & df["Sales"].notna()
+        (df["Record Type"].str.lower() == "monthly summary")
+        & df["Sales"].notna()
     ].copy()
 
     if daily.empty:
         return (
-            "<h3>No daily sales entered yet.</h3><p>Enter verified figures in the ledger and update.</p>",
+            "### No daily sales entered yet.\n\nEnter verified figures in the ledger.",
             empty_chart("Daily Sales Trend"),
             empty_chart("Monthly Sales Performance"),
             empty_chart("Average Sales by Weekday"),
@@ -231,16 +256,20 @@ def sales_outputs(ledger):
         )
 
     daily = daily.sort_values("Date").drop_duplicates("Date", keep="last")
+
     total = daily["Sales"].sum()
     average = daily["Sales"].mean()
     highest = daily["Sales"].max()
     lowest = daily["Sales"].min()
-    best_date = daily.loc[daily["Sales"].idxmax(), "Date"].strftime("%b %d, %Y")
+    best_date = daily.loc[
+        daily["Sales"].idxmax(), "Date"
+    ].strftime("%b %d, %Y")
 
     daily["Day"] = daily["Date"].dt.day_name()
     daily["Month"] = daily["Date"].dt.to_period("M").astype(str)
 
     monthly = daily.groupby("Month", as_index=False)["Sales"].sum()
+
     f_monthly = px.bar(
         monthly, x="Month", y="Sales", text_auto=".2s",
         title="Monthly Sales Performance (from daily records)"
@@ -250,9 +279,14 @@ def sales_outputs(ledger):
         title="Daily Sales Trend"
     )
 
-    order = ["Monday", "Tuesday", "Wednesday", "Thursday",
-             "Friday", "Saturday", "Sunday"]
-    weekday = daily.groupby("Day")["Sales"].mean().reindex(order).dropna().reset_index()
+    order = [
+        "Monday", "Tuesday", "Wednesday", "Thursday",
+        "Friday", "Saturday", "Sunday"
+    ]
+    weekday = (
+        daily.groupby("Day")["Sales"].mean()
+        .reindex(order).dropna().reset_index()
+    )
     f_weekday = px.bar(
         weekday, x="Day", y="Sales",
         title="Average Sales by Day of the Week"
@@ -269,7 +303,9 @@ def sales_outputs(ledger):
     <b>Valid daily records:</b> {len(daily)} &nbsp; | &nbsp;
     <b>Monthly summary entries:</b> {len(monthly_summary)}</p>
     """
+
     return metrics, f_daily, f_monthly, f_weekday, daily, df
+
 
 def make_features(dates, origin):
     dates = pd.Series(pd.to_datetime(dates))
@@ -282,18 +318,21 @@ def make_features(dates, origin):
         "Weekend": (dates.dt.dayofweek >= 5).astype(int)
     })
 
+
 def forecast_outputs(ledger):
     df = clean_ledger(ledger)
+
     daily = df[
         (df["Record Type"].str.lower() == "daily") & df["Sales"].notna()
     ].copy()
+
     daily = daily.sort_values("Date").drop_duplicates("Date", keep="last")
 
     if len(daily) < 15:
         return (
             "### Not enough daily records for model evaluation.\n\n"
-            "Enter at least 15 valid daily sales records. A larger "
-            "historical dataset is recommended for more reliable evaluation.",
+            "Enter at least 15 valid daily sales records. More historical "
+            "data is recommended for more reliable evaluation.",
             empty_chart("Seven-Day Sales Forecast"),
             pd.DataFrame(), pd.DataFrame()
         )
@@ -315,7 +354,9 @@ def forecast_outputs(ledger):
 
     models = {
         "Linear Regression": LinearRegression(),
-        "Decision Tree": DecisionTreeRegressor(max_depth=4, random_state=42),
+        "Decision Tree": DecisionTreeRegressor(
+            max_depth=4, random_state=42
+        ),
         "Random Forest": RandomForestRegressor(
             n_estimators=150, max_depth=5, random_state=42
         )
@@ -323,15 +364,18 @@ def forecast_outputs(ledger):
 
     scores = []
     fitted = {}
+
     for name, model in models.items():
         model.fit(X_train, y_train)
         pred = model.predict(X_test)
+
         scores.append({
             "Model": name,
             "MAE": round(mean_absolute_error(y_test, pred), 2),
             "RMSE": round(np.sqrt(mean_squared_error(y_test, pred)), 2),
             "R2": round(r2_score(y_test, pred), 4)
-                 if len(y_test) >= 2 and y_test.nunique() > 1 else np.nan
+                  if len(y_test) >= 2 and y_test.nunique() > 1
+                  else np.nan
         })
         fitted[name] = model
 
@@ -340,7 +384,8 @@ def forecast_outputs(ledger):
     best_model = fitted[best_name]
 
     future_dates = pd.date_range(
-        daily["Date"].max() + pd.Timedelta(days=1), periods=7, freq="D"
+        daily["Date"].max() + pd.Timedelta(days=1),
+        periods=7, freq="D"
     )
     future_X = make_features(future_dates, origin)
     future_pred = np.maximum(best_model.predict(future_X), 0)
@@ -352,10 +397,12 @@ def forecast_outputs(ledger):
 
     actual = daily[["Date", "Sales"]].copy()
     actual["Series"] = "Actual Sales"
+
     future = forecast_df.copy()
     future["Date"] = pd.to_datetime(future["Date"])
     future = future.rename(columns={"Predicted Sales": "Sales"})
     future["Series"] = "Forecast"
+
     combined = pd.concat([actual, future], ignore_index=True)
 
     fig = px.line(
@@ -375,167 +422,184 @@ def forecast_outputs(ledger):
 R² is the coefficient of determination.
 
 **Important limitation:** This forecast estimates aggregate daily sales
-revenue only. The handwritten ledger does not identify each product's
-quantity sold. Product-level demand forecasting requires dated product
+revenue only. Product-level demand forecasting requires dated product
 names and quantities sold. Forecasts are estimates, not guaranteed sales.
 """
+
     return report, fig, score_df, forecast_df
 
-# ----------------------- MAIN UPDATE -------------------------------
-def update_dashboard(survey_file, ledger):
-    try:
-        (survey_report, f_business, f_products,
-         f_inventory, f_usefulness) = survey_outputs(survey_file)
 
-        (metrics, f_daily, f_monthly, f_weekday,
-         daily_records, cleaned) = sales_outputs(ledger)
+# ----------------------- STREAMLIT DASHBOARD -----------------------
+st.set_page_config(
+    page_title="Small Business Sales Dashboard",
+    page_icon="📊",
+    layout="wide"
+)
 
-        (forecast_report, f_forecast,
-         model_table, forecast_table) = forecast_outputs(ledger)
-
-        respondents = 0
-        if survey_file is not None:
-            respondents = len(read_survey(survey_file))
-
-        overview = f"""# BUSINESS OVERVIEW
-
-**Project:** {PROJECT_TITLE}
-
-**Location:** {PROJECT_LOCATION}
-
-- Survey respondents loaded: **{respondents}**
-- Valid daily sales records: **{len(daily_records)}**
-
----
-
-{survey_report}
-
----
-
-### Sales analysis
-The sales analysis uses only encoded daily records. The August monthly
-summary is kept separate and is not added to September-November daily totals.
-
-### Forecasting
-{forecast_report}
-
-### Data quality
-Blank and unreadable ledger entries are excluded, not treated as zero.
-"""
-        return (
-            overview, metrics, f_business, f_products, f_inventory,
-            f_usefulness, f_daily, f_monthly, f_weekday,
-            forecast_report, f_forecast, model_table, forecast_table, cleaned
-        )
-    except Exception as e:
-        err = f"**Dashboard processing error:** `{type(e).__name__}: {e}`"
-        empty = empty_chart("Unable to generate chart")
-        return (
-            err, err, empty, empty, empty, empty, empty, empty, empty,
-            err, empty, pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
-        )
-
-# ----------------------- GRADIO DASHBOARD --------------------------
-CSS = """
-.gradio-container {max-width: 1500px !important; margin: auto !important;}
-#header {
-  background: linear-gradient(120deg,#123c69,#2874a6);
-  color: white; text-align: center; padding: 28px; border-radius: 14px;
+st.markdown("""
+<style>
+.block-container {padding-top: 2rem; padding-bottom: 2rem;}
+.main-title {
+    background: linear-gradient(120deg,#123c69,#2874a6);
+    color: white;
+    padding: 25px;
+    border-radius: 14px;
+    text-align: center;
 }
-.section {
-  border-left: 5px solid #2874a6; padding: 10px 14px;
-  margin-top: 18px; background: #edf4fa; border-radius: 5px;
-}
-"""
+</style>
+""", unsafe_allow_html=True)
 
-with gr.Blocks(
-    title="Small Business Sales Dashboard",
-    theme=gr.themes.Soft(),
-    css=CSS
-) as demo:
-
-    gr.HTML(f"""
-    <div id="header">
+st.markdown(
+    f"""
+    <div class="main-title">
       <h1>SMALL BUSINESS SALES DASHBOARD</h1>
       <h3>Sales Pattern Analysis and Demand Forecasting</h3>
       <p>{PROJECT_LOCATION}</p>
       <p>Interactive Decision Support Dashboard</p>
     </div>
-    """)
+    """,
+    unsafe_allow_html=True
+)
 
-    gr.Markdown("""
-    ## DATA INPUT
+st.markdown("---")
+st.header("1. Data Input")
 
-    Upload the Google Forms survey CSV. Enter verified values from the
-    handwritten ledger in the editable table. Do not guess unclear numbers.
-    """)
+survey_file = st.file_uploader(
+    "Upload Google Forms Survey CSV",
+    type=["csv"],
+    help="Upload the survey response CSV exported from Google Forms."
+)
 
-    survey_file = gr.File(
-        label="Upload Google Forms Survey CSV",
-        file_types=[".csv"],
-        type="filepath"
+st.subheader("Actual Sales Ledger — August to November 2026")
+st.caption(
+    "August is a monthly summary row. September–November are daily rows. "
+    "Enter only verified values from the handwritten records."
+)
+
+ledger = st.data_editor(
+    DEFAULT_LEDGER,
+    use_container_width=True,
+    num_rows="fixed",
+    key="sales_ledger",
+    column_config={
+        "Date": st.column_config.TextColumn("Date (YYYY-MM-DD)"),
+        "Record Type": st.column_config.SelectboxColumn(
+            "Record Type",
+            options=["Daily", "Monthly Summary"],
+            required=True
+        ),
+        "Sales": st.column_config.NumberColumn(
+            "Sales (₱)", min_value=0, step=0.01
+        ),
+        "Total": st.column_config.NumberColumn(
+            "Total", min_value=0, step=0.01
+        ),
+        "Extra": st.column_config.NumberColumn(
+            "Extra", min_value=0, step=0.01
+        )
+    }
+)
+
+st.markdown("---")
+
+if st.button("UPDATE DASHBOARD", type="primary", use_container_width=True):
+    try:
+        (
+            survey_report, f_business, f_products,
+            f_inventory, f_usefulness
+        ) = survey_outputs(survey_file)
+
+        (
+            metrics, f_daily, f_monthly, f_weekday,
+            daily_records, cleaned
+        ) = sales_outputs(ledger)
+
+        (
+            forecast_report, f_forecast,
+            model_table, forecast_table
+        ) = forecast_outputs(ledger)
+
+        respondents = (
+            len(read_survey(survey_file))
+            if survey_file is not None else 0
+        )
+
+        st.header("2. Business Overview")
+        col1, col2 = st.columns(2)
+        col1.metric("Survey Respondents", respondents)
+        col2.metric("Valid Daily Sales Records", len(daily_records))
+
+        st.markdown(f"**Project:** {PROJECT_TITLE}")
+        st.markdown(f"**Location:** {PROJECT_LOCATION}")
+
+        st.markdown("---")
+        st.header("3. Survey Data Analysis")
+        st.markdown(survey_report)
+
+        col1, col2 = st.columns(2)
+        with col1:
+            st.plotly_chart(f_business, use_container_width=True)
+            st.plotly_chart(f_inventory, use_container_width=True)
+        with col2:
+            st.plotly_chart(f_products, use_container_width=True)
+            st.plotly_chart(f_usefulness, use_container_width=True)
+
+        st.markdown("---")
+        st.header("4. Sales Pattern Analysis")
+        st.markdown(metrics, unsafe_allow_html=True)
+
+        st.plotly_chart(f_daily, use_container_width=True)
+        col1, col2 = st.columns(2)
+        with col1:
+            st.plotly_chart(f_monthly, use_container_width=True)
+        with col2:
+            st.plotly_chart(f_weekday, use_container_width=True)
+
+        st.markdown("---")
+        st.header("5. Demand Forecasting")
+        st.markdown(forecast_report)
+        st.plotly_chart(f_forecast, use_container_width=True)
+
+        st.subheader("Machine Learning Model Comparison")
+        st.dataframe(model_table, use_container_width=True)
+
+        st.subheader("Seven-Day Sales Forecast")
+        st.dataframe(forecast_table, use_container_width=True)
+
+        st.subheader("Processed Ledger")
+        st.dataframe(cleaned, use_container_width=True)
+
+        st.markdown("---")
+        st.subheader("Research Limitations")
+        st.markdown("""
+        1. Survey results represent only respondents in the uploaded CSV.
+        2. Handwritten ledger values must be encoded accurately.
+        3. Aggregate sales forecasting is not product-level demand forecasting.
+        4. Product-level forecasting requires product names, dates, and quantities sold.
+        5. Model scores depend on the amount and quality of historical data.
+        """)
+
+        st.success("Dashboard updated successfully!")
+
+    except Exception as e:
+        st.error(f"Dashboard processing error: {type(e).__name__}: {e}")
+
+else:
+    st.info(
+        "Upload your survey CSV and enter verified sales figures above. "
+        "Then click UPDATE DASHBOARD to display the analysis."
     )
 
-    gr.Markdown("### ACTUAL SALES LEDGER — AUGUST TO NOVEMBER 2026")
-    ledger_input = gr.Dataframe(
-        value=DEFAULT_LEDGER,
-        headers=["Date", "Record Type", "Sales", "Total", "Extra"],
-        datatype=["str", "str", "number", "number", "number"],
-        interactive=True,
-        row_count=(len(DEFAULT_LEDGER), "fixed"),
-        col_count=(5, "fixed"),
-        label="Editable Sales Ledger"
-    )
+st.markdown("---")
+st.caption(
+    "Small Business Sales Pattern Analysis and Demand Forecasting "
+    "| Research Decision Support Dashboard"
+)
 
-    update_btn = gr.Button("UPDATE DASHBOARD", variant="primary", size="lg")
 
-    gr.HTML('<div class="section"><h2>BUSINESS OVERVIEW</h2></div>')
-    overview_out = gr.Markdown()
-    metrics_out = gr.HTML()
 
-    gr.HTML('<div class="section"><h2>SURVEY DATA ANALYSIS</h2></div>')
-    with gr.Row():
-        business_plot = gr.Plot(label="Business Type Distribution")
-        product_plot = gr.Plot(label="Best-Selling Products")
-    with gr.Row():
-        inventory_plot = gr.Plot(label="Inventory Monitoring")
-        usefulness_plot = gr.Plot(label="Dashboard Usefulness")
 
-    gr.HTML('<div class="section"><h2>SALES PATTERN ANALYSIS</h2></div>')
-    daily_plot = gr.Plot(label="Daily Sales Trend")
-    monthly_plot = gr.Plot(label="Monthly Sales Performance")
-    weekday_plot = gr.Plot(label="Average Sales by Weekday")
 
-    gr.HTML('<div class="section"><h2>DEMAND FORECASTING</h2></div>')
-    forecast_report_out = gr.Markdown()
-    forecast_plot = gr.Plot(label="Seven-Day Sales Forecast")
-    gr.Markdown("### MACHINE LEARNING MODEL COMPARISON")
-    model_table_out = gr.Dataframe(label="MAE, RMSE and R²", interactive=False)
-    gr.Markdown("### SEVEN-DAY FORECAST")
-    forecast_table_out = gr.Dataframe(label="Predicted Daily Sales", interactive=False)
-    gr.Markdown("### PROCESSED LEDGER")
-    cleaned_table_out = gr.Dataframe(label="Cleaned Ledger", interactive=False)
 
-    gr.Markdown("""
-    ---
-    **Research limitations**
-    1. Survey results represent only the respondents in the uploaded CSV.
-    2. Handwritten ledger values must be encoded accurately.
-    3. Aggregate sales forecasting does not equal product-level demand forecasting.
-    4. Product-level forecasting requires product names, dates, and quantities sold.
-    5. Model scores depend on the amount and quality of historical data.
-    """)
-
-    update_btn.click(
-        fn=update_dashboard,
-        inputs=[survey_file, ledger_input],
-        outputs=[
-            overview_out, metrics_out, business_plot, product_plot,
-            inventory_plot, usefulness_plot, daily_plot, monthly_plot,
-            weekday_plot, forecast_report_out, forecast_plot,
-            model_table_out, forecast_table_out, cleaned_table_out
-        ]
-    )
-
-print("Launching dashboard...")
-demo.launch(share=True, debug=False)
+     
+  
